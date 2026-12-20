@@ -47,3 +47,17 @@ with tempfile.TemporaryDirectory() as folder:
     cli('停止')
     assert message()['stop']
 print('PASS',version)
+
+import runpy
+with tempfile.TemporaryDirectory() as folder:
+    os.environ['LOCALAPPDATA']=folder
+    app=runpy.run_path(str(base/'agent.py'))
+    assert app['WORKER_VERSION']==version
+    view=app['body_view']
+    for raw,expected in [('...\n案例询价\n5月前·示例\n0\n回复\n乙\n其他','案例询价'),
+                         ('甲\n作者\n...\n答复\n昨天·示例','答复'),
+                         ('...\n作者赞过\n1月前·示例',''),
+                         ('第一行\n第二行','第一行\n第二行'),('0','0')]:
+        record=['','','甲',raw]
+        assert view(record)[3]==expected and record[3]==raw
+print('PASS body view',app['APP_VERSION'])

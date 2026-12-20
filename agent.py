@@ -1,5 +1,6 @@
 import argparse
 import csv
+import re
 import json
 import os
 import struct
@@ -8,7 +9,8 @@ import time
 import uuid
 from pathlib import Path
 
-APP_VERSION = '2.2.3'
+APP_VERSION = '2.2.4'
+WORKER_VERSION = '2.2.3'
 HEARTBEAT_TIMEOUT = 10
 base = Path(__file__).resolve().parent
 root = Path(os.environ['LOCALAPPDATA']) / 'DouyinAuthorizedAgent2'
@@ -55,7 +57,7 @@ def host():
         write('heartbeat', {'time': time.time()})
         if q.get('id') and q.get('id') == read('state').get('id'):
             q['started'] = True
-        compatible = msg.get('engine') == 'ai-agent' and msg.get('version') == APP_VERSION
+        compatible = msg.get('engine') == 'ai-agent' and msg.get('version') == WORKER_VERSION
         out = json.dumps(q if compatible and q.get('id') != read('finished').get('id') else {}).encode()
         sys.stdout.buffer.write(struct.pack('<I', len(out)) + out)
         sys.stdout.buffer.flush()
@@ -81,7 +83,7 @@ def runtime_info():
     now = time.time()
     online = now - read('heartbeat').get('time', 0) < HEARTBEAT_TIMEOUT
     w = read('worker') if online else {}
-    ready = online and w.get('version') == APP_VERSION and w.get('engine') == 'ai-agent' and now - w.get('seen', 0) < HEARTBEAT_TIMEOUT
+    ready = online and w.get('version') == WORKER_VERSION and w.get('engine') == 'ai-agent' and now - w.get('seen', 0) < HEARTBEAT_TIMEOUT
     return online, ready, w
 
 
@@ -90,6 +92,27 @@ def csv_safe(value):
     if s.lstrip(' \t\r\n').startswith(('=', '+', '-', '@')) or s[:1] in ('\t', '\r'):
         return "'" + s
     return s
+
+
+def body_view(row):
+    """Return a derived display view, never overwrite captured data."""
+    url,title,nick,raw = row[:4]
+    lines = raw.splitlines()
+    alias = nick.splitlines()[0] if nick else ''
+    if lines[:1] == [alias] and alias:
+        lines.pop(0)
+    if lines[:2] == ['作者','...']:
+        lines.pop(0)
+    if lines[:1] == ['...'] and len(lines)>1:
+        lines.pop(0)
+    stamp = re.compile(r'^(?:刚刚|昨天|今天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(?:\s+\d{1,2}:\d{2})?\s*[·•・]\s*[^·•・\n]{1,24}$')
+    for i,line in enumerate(lines):
+        if stamp.fullmatch(line.strip()):
+            lines=lines[:i]
+            if lines[-1:] == ['作者赞过']:
+                lines.pop()
+            break
+    return [url,title,alias,'\n'.join(lines).strip()]
 
 
 def main():
@@ -106,7 +129,10 @@ def main():
     p.add_argument('--导出', type=Path)
     p.add_argument('--起始',type=int,default=1)
     p.add_argument('--条数',type=int)
+    p.add_argument('--正文', action='store_true', help='派生正文视图，保留原始记录')
     a = p.parse_args()
+    if a.正文 and (a.动作!='结果' or a.导出):
+        p.error('--正文仅用于结果查看，导出请使用原始记录')
     if a.起始<1 or (a.条数 is not None and a.条数<1):p.error('起始和条数必须为正整数')
     q = read('job')
     s = read('state')
@@ -140,7 +166,8 @@ def main():
             for r in rows:
                 csv_writer.writerow([csv_safe(v) for v in r[:4]])
     if a.动作 == '结果':
-        print(json.dumps(rows[a.起始-1:][:a.条数], ensure_ascii=False))
+        batch=rows[a.起始-1:][:a.条数]
+        print(json.dumps([body_view(r) for r in batch] if a.正文 else batch, ensure_ascii=False))
     else:
         print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 程序版本=APP_VERSION), ensure_ascii=False))
 
