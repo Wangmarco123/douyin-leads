@@ -33,8 +33,11 @@ with tempfile.TemporaryDirectory() as folder:
     for flag in ['--视频天数','--评论天数']:
         for bad in ['0','366','1.5']:
             cli('启动','测试','--已获许可',flag,bad,fail=True)
-    cli('启动','测试','--已获许可','--视频天数','365','--评论天数','1')
+    cli('启动','测试','--已获许可','--有效视频数量','0',fail=True)
+    cli('启动','测试','--已获许可','--有效视频数量','31',fail=True)
+    cli('启动','测试','--已获许可','--有效视频数量','4','--视频天数','365','--评论天数','1')
     q=message()
+    assert q['num']==4
     assert (q['videoDays'],q['commentDays'])==(365,1)
     assert q['kw']=='测试'
     cli('启动','其他','--已获许可',fail=True)

@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.5.2：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.5.2';
+// 抖音商机助手后台版 2.6.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.6.0';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -262,6 +262,10 @@ async function page(url, search) {
       return search ? r.links : r;
     }
     if (!search && r.empty && !count && i>=5) return r;
+    if (!search && r.title && !count && stable>=12 && (r.items||r.button)){
+      state.partial=true;
+      return {...r,empty:true,unreadable:true};
+    }
   }
   throw Error(phase+'超时（'+detail+'），已停止');
 }
@@ -330,7 +334,7 @@ async function recent(first,limit,skip=[],days=7,keyword=""){
 }
 
 async function deepen(first) {
-  if(first.empty) return {...first,reason:'暂无评论'};
+  if(first.empty) return {...first,reason:first.unreadable?'未读到正文':'暂无评论'};
   const rows=[], maxima=new Map();
   function collect(batch) {
     const counts=new Map();
@@ -363,6 +367,15 @@ async function deepen(first) {
   return {...first,rows,reason};
 }
 
+function readable([nick,raw,stamp],days,now=new Date()){
+  if(!withinDays(stamp||'',now,days))return false;
+  const lines=raw.split('\n').map(x=>x.trim()).filter(Boolean);
+  if(lines[0]===nick.split('\n')[0])lines.shift();
+  const text=lines.filter(x=>!/^(作者|作者赞过|置顶|回复|分享|举报|点赞|展开\d+条回复|收起)$/.test(x))
+    .join(' ').replace(/(^|\s)@\S+/gu,' ').replace(/\[(?:赞|捂脸|微笑|比心|鼓掌|笑哭|玫瑰|呲牙|强|爱心)\]/gu,'');
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
 async function run(q) {
   selected = false;
   busy = true;
@@ -372,9 +385,12 @@ async function run(q) {
   const encoder = new TextEncoder();
 
   try {
-    const prefs=await chrome.storage.local.get({videoDays:7,commentDays:7});
+    const prefs=await chrome.storage.local.get({videoDays:7,commentDays:7,targetCount:10});
     state.videoDays=dayLimit(q.videoDays??prefs.videoDays);
     state.commentDays=dayLimit(q.commentDays??prefs.commentDays);
+    const goal=q.num??prefs.targetCount;
+    if(!Number.isInteger(goal)||goal<1||goal>30)throw Error('有效视频数量无效');
+    Object.assign(state,{target:goal,accepted:[],discarded:[],checked:[],validCounts:[]});
     badge('跑');
     send();
     expected = 'about:blank';
@@ -392,68 +408,74 @@ async function run(q) {
     await guard();
     await chrome.tabs.update(tab, { muted: true });
     const base='https://www.douyin.com/search/'+encodeURIComponent(q.kw);
-    const links=[],skip=[...(q.skip||[])];
+    const skip=[...(q.skip||[])];
     state.sources=[];
-    for(const suffix of ['?type=video','']){
-      if(links.length>=q.num)break;
+    outer: for(const suffix of ['?type=video','']){
+      if(state.accepted.length>=goal)break;
       const source=suffix?'视频':'综合';
       state.status='搜索中 · '+source;
       send();
       state.tileCount=0;
       const cards=await page(base+suffix,true);
-      const batch=await recent(cards,q.num+2-links.length,skip,state.videoDays,q.kw);
-      links.push(...batch);
+      const batch=await recent(cards,60-state.checked.length,skip,state.videoDays,q.kw);
       skip.push(...batch.map(([url])=>url.split('/').pop()));
       state.sources.push({source,tiles:state.tileCount,total:state.examined,skipped:state.skipped,unknown:state.unknown,
         outside:state.outside,offTopic:state.excluded,matched:batch.length,end:state.searchEnd});
       send();
-    }
-    outer: for (const [url, , published] of links) {
-      if(n>=q.num)break;
-      if(!withinDays(published,new Date(),state.videoDays))continue;
-      state.status = '正在读取第 ' + (n+1) + ' 个视频';
-      send();
-      const first=await page(url,false);
-      if(!related(first.title,q.kw)){
-        state.rejected=(state.rejected||0)+1;
-        continue;
-      }
-      const v=await deepen(first), title=v.title;
-      n++;
-      state.accepted??=[];
-      state.accepted.push([url,title.slice(0,240)]);
-      const unresolved=v.rows.filter(row=>placeholder(row[1],row[0])).length;
-      if(unresolved){
-        state.partial=true;
-        state.placeholders=(state.placeholders||0)+unresolved;
-      }
-      if (!title && v.rows.length) state.missingTitle = true;
-      state.videos = n;
-      state.perVideo ??= [];
-      state.perVideo.push(0);
-      state.coverage ??= [];
-      state.coverage.push(v.reason);
-      state.published ??= [];
-      state.published.push(published);
-      for (const [name, c, stamp, uid] of v.rows) {
-        if (!await guard()) throw Error('标签不可用，已停止');
-        const row = [url, title, name, c, stamp, uid];
-        const bytes = encoder.encode(JSON.stringify(row)).length + 1;
-        if (state.rows.length >= MAX_ROWS || outBytes + bytes > MAX_BYTES) {
-          truncated = true;
-          break outer;
+      for (const [url, , published] of batch) {
+        if(state.accepted.length>=goal || state.checked.length>=60)break outer;
+        if(!withinDays(published,new Date(),state.videoDays))continue;
+        state.status='有效 '+state.accepted.length+'/'+goal+' · 正在检查第 '+(state.checked.length+1)+' 个视频';
+        send();
+        const first=await page(url,false);
+        state.checked.push([url,published]);
+        if(!related(first.title,q.kw)){
+          state.discarded.push([url,'详情标题不符或缺失']);
+          state.rejected=(state.rejected||0)+1;
+          continue;
         }
-        state.rows.push(row);
-        outBytes += bytes;
-        state.read++;
-        state.perVideo[n-1]++;
-        if (state.read % 100 === 0) send();
+        const v=await deepen(first), title=v.title;
+        n++;
+        let valid=0;
+        const unresolved=v.rows.filter(row=>placeholder(row[1],row[0])).length;
+        if(unresolved){
+          state.partial=true;
+          state.placeholders=(state.placeholders||0)+unresolved;
+        }
+        if (!title && v.rows.length) state.missingTitle = true;
+        state.videos = state.checked.length;
+        state.perVideo ??= [];
+        state.perVideo.push(0);
+        state.coverage ??= [];
+        state.coverage.push(v.reason);
+        state.published ??= [];
+        state.published.push(published);
+        for (const [name, c, stamp, uid] of v.rows) {
+          if (!await guard()) throw Error('标签不可用，已停止');
+          const row = [url, title, name, c, stamp, uid];
+          const bytes = encoder.encode(JSON.stringify(row)).length + 1;
+          if (state.rows.length >= MAX_ROWS || outBytes + bytes > MAX_BYTES) {
+            truncated = true;
+            break outer;
+          }
+          if(readable([name,c,stamp],state.commentDays))valid++;
+          state.rows.push(row);
+          outBytes += bytes;
+          state.read++;
+          state.perVideo[n-1]++;
+          if (state.read % 100 === 0) send();
+        }
+        state.validCounts.push(valid);
+        if(valid)state.accepted.push([url,title.slice(0,240)]);
+        else state.discarded.push([url,v.rows.length?'无时限内可读正文':v.reason]);
+        send();
       }
     }
     await guard();
-    if(n>=q.num)state.searchEnd='已满足数量';
+    state.videos=state.checked.length;
+    state.searchEnd=state.accepted.length>=goal?'已满足数量':truncated?'回传上限':state.checked.length>=60?'检查上限':'候选不足';
     state.truncated = truncated;
-    state.status = '完成 ' + n + ' 个视频 · ' + state.read + ' 条已读评论' + (truncated ? ' · 达到回传上限，仅返回已收集部分' : '') + ' · 待 AI 智能体判定';
+    state.status = '完成 ' + state.accepted.length + '/' + goal + ' 个有效视频 · ' + state.read + ' 条已读评论' + (truncated ? ' · 达到回传上限，仅返回已收集部分' : '') + ' · 待 AI 智能体判定';
   } catch (e) {
     if(selected){
       state.selection='已检测到选中';

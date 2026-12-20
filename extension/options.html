@@ -8,9 +8,11 @@ label{display:block;margin:22px 0 8px;font-weight:600}input,button{font:inherit;
 input{width:90px;margin:0 10px}button{cursor:pointer;margin:8px 5px 0 0;font-size:14px}button:hover{border-color:#087369}button[type=submit]{background:#07685e;color:white}
 footer{margin-top:26px;border-top:1px solid #eee;padding-top:10px}output{display:block;margin-top:12px}
 </style>
-<form><h1>搜索时间范围</h1><p>每项可设 1 至 365 天。保存后从下一次任务生效。</p>
+<form><h1>有效视频与时间范围</h1><p>时间可设 1 至 365 天。保存后从下一次任务生效。</p>
+<label for="targetCount">有效视频数量</label>目标<input id="targetCount" type="number" min="1" max="30" required>个<div></div>
+<p>每个视频至少有一条时限内可读文字评论。零评论、只有省略号或表情的视频自动跳过，候选不足时显示实际数量。</p>
 <label for="videoDays">视频发布时间</label>最近<input id="videoDays" type="number" min="1" max="365" required>天<div></div>
 <label for="commentDays">评论发布时间</label>最近<input id="commentDays" type="number" min="1" max="365" required>天<div></div>
 <p>只打开符合时间要求的视频。审阅时排除超期或日期不明的评论，原始记录保留在本机。</p>
-<footer><button type="submit" disabled>保存设置</button><button type="button" id="reset">两项恢复为 7 天</button></footer>
+<footer><button type="submit" disabled>保存设置</button><button type="button" id="reset">恢复默认值</button></footer>
 <output role="status"></output></form><script src="options.js"></script></html>

@@ -115,3 +115,12 @@ const alt=node({innerText:'甲\n原文\n昨天',querySelectorAll:s=>s.startsWith
 document.querySelectorAll=s=>s.startsWith('li[class')?[alt]:[];
 assert.equal(inspect('read').rows[0][1],'原文');
 console.log('PASS waterfall and alternate comments');
+
+const validText=vm.runInContext('readable',sandbox);
+for(const text of ['...', '甲\n作者\n...', '…', '👍', '@乙', '回复','[捂脸]','   ']){
+  assert(!validText(['甲',text,'昨天'],7,now));
+}
+for(const time of ['7天前','', '上周'])assert(!validText(['甲','能做吗',time],7,now));
+assert(validText(['甲','...\n能做吗','6天前'],7,now));
+assert(validText(['乙','@甲 预算多少','今天'],7,now));
+console.log('PASS effective video criteria');
