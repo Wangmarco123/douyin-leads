@@ -91,3 +91,13 @@ assert.equal(retry.progress,'回滚复查');
 assert.equal(retry.extent,1600);
 assert(box.scrollTop<1200);
 console.log('PASS topic and scroll recheck');
+
+(async()=>{
+  const check=vm.runInContext('recent',sandbox);
+  const group=[['/1','测试','昨天'],['/2','测试','8天前'],['/3','测试',''],['/4','偏题','昨天'],['/5','测试','3天前']];
+  const selected=await check(group,1,['1'],7,'测试');
+  assert.equal(selected[0][0],'/5');
+  const report=vm.runInContext('state',sandbox);
+  assert.deepEqual([report.skipped,report.unknown,report.outside,report.excluded],[1,1,1,1]);
+  console.log('PASS search reasons');
+})();

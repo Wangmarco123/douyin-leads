@@ -11,8 +11,8 @@ import time
 import uuid
 from pathlib import Path
 
-APP_VERSION = '2.5.0'
-WORKER_VERSION = '2.5.0'
+APP_VERSION = '2.5.1'
+WORKER_VERSION = '2.5.1'
 HEARTBEAT_TIMEOUT = 10
 base = Path(__file__).resolve().parent
 root = Path(os.environ['LOCALAPPDATA']) / 'DouyinAuthorizedAgent2'
@@ -211,7 +211,7 @@ def main():
         if active:
             p.error('已有任务，请先停止')
         if not ready:
-            p.error('后台插件内核未就绪：需要 2.5.0 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
+            p.error('后台插件内核未就绪：需要 2.5.1 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
         remember(s.get('rows',[]))
         write('job', dict(id=uuid.uuid4().hex, kw=keyword, num=a.数量, skip=a.跳过视频,afterSelection="任务标签" in s.get("status",""),videoDays=a.视频天数,commentDays=a.评论天数))
         print('已提交')
@@ -248,7 +248,7 @@ def main():
         batch=rows[a.起始-1:][:a.条数]
         print(json.dumps([body_view(r) for r in batch] if a.正文 else batch, ensure_ascii=False))
     else:
-        print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 读取终点=s.get('coverage',[]),视频发布时间=s.get('published',[]),候选数=s.get('examined',0),发布时间未知=s.get('unknown',0),搜索终点=s.get('searchEnd',''),任务视频天数=s.get('videoDays'),任务评论天数=s.get('commentDays'),选中后复核=s.get('selection',''),仅省略号=sum(bool(re.fullmatch(r'[.·…\s]+',body_view(r)[3])) for r in rows),搜索容器高度=s.get('searchExtent',0),搜索滚动轮次=s.get('searchRounds',0),卡片不匹配=s.get('excluded',0),详情未通过=s.get('rejected',0),入选视频=s.get('accepted',[]),程序版本=APP_VERSION), ensure_ascii=False))
+        print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 读取终点=s.get('coverage',[]),视频发布时间=s.get('published',[]),候选数=s.get('examined',0),发布时间未知=s.get('unknown',0),搜索终点=s.get('searchEnd',''),任务视频天数=s.get('videoDays'),任务评论天数=s.get('commentDays'),选中后复核=s.get('selection',''),仅省略号=sum(bool(re.fullmatch(r'[.·…\s]+',body_view(r)[3])) for r in rows),搜索容器高度=s.get('searchExtent',0),搜索滚动轮次=s.get('searchRounds',0),卡片不匹配=s.get('excluded',0),详情未通过=s.get('rejected',0),入选视频=s.get('accepted',[]),分入口统计=s.get('sources',[]),程序版本=APP_VERSION), ensure_ascii=False))
 
 
 if __name__ == '__main__':

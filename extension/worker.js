@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.5.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.5.0';
+// 抖音商机助手后台版 2.5.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.5.1';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -208,7 +208,7 @@ async function guard() {
     if (!raw || raw === 'about:blank') return null;
     const actual = new URL(raw);
     if (actual.origin !== target.origin || decodeURI(actual.pathname).replace(/\/$/,'') !== decodeURI(target.pathname) ||
-        (target.pathname.startsWith('/search/') && actual.searchParams.get('type') !== 'video'))
+        (target.pathname.startsWith('/search/') && (target.searchParams.has('type') ? actual.searchParams.get('type')!=='video' : ![null,'general'].includes(actual.searchParams.get('type')))))
       throw Error('页面跳转，已停止');
   }
   return t;
@@ -230,6 +230,7 @@ async function page(url, search) {
     if (r.waiting) continue;
     if (r.block) throw Error('需要登录或验证，已停止');
     aborter.signal.throwIfAborted();
+    if(search && !new URL(url).searchParams.has('type') && !r.links.length && i>=12 && r.anchors>0)return [];
     const count = search ? r.links.length : r.rows.length;
     detail = search ? '可见链接 '+r.anchors+'，卡片 '+r.cards+'，视频链接 '+count :
       '评论入口 '+Number(r.button)+'，评论项 '+r.items+'，可读 '+count;
@@ -283,7 +284,11 @@ async function recent(first,limit,skip=[],days=7,keyword=""){
     state.excluded=offTopic.size;
     state.searchRounds=i;
     state.examined=all.size;
-    state.unknown=[...all.values()].filter(v=>!v).length;
+    const fresh=[...all].filter(([url])=>!skip.includes(url.split('/').pop())).map(([,date])=>date);
+    state.skipped=all.size-fresh.length;
+    state.unknown=fresh.filter(v=>!v).length;
+    state.outside=fresh.filter(v=>v&&!withinDays(v,new Date(),days)).length;
+    if(i%5===0 && typeof port!=='undefined' && port)send();
     if(accepted.size>=limit){state.searchEnd='已满足数量';break;}
     if(i===90)break;
     idle=!moved && before===all.size?idle+1:0;
@@ -365,7 +370,22 @@ async function run(q) {
     if (created.active) { selected = true; aborter.abort(); }
     await guard();
     await chrome.tabs.update(tab, { muted: true });
-    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num+2,q.skip,state.videoDays,q.kw);
+    const base='https://www.douyin.com/search/'+encodeURIComponent(q.kw);
+    const links=[],skip=[...(q.skip||[])];
+    state.sources=[];
+    for(const suffix of ['?type=video','']){
+      if(links.length>=q.num)break;
+      const source=suffix?'视频':'综合';
+      state.status='搜索中 · '+source;
+      send();
+      const cards=await page(base+suffix,true);
+      const batch=await recent(cards,q.num+2-links.length,skip,state.videoDays,q.kw);
+      links.push(...batch);
+      skip.push(...batch.map(([url])=>url.split('/').pop()));
+      state.sources.push({source,total:state.examined,skipped:state.skipped,unknown:state.unknown,
+        outside:state.outside,offTopic:state.excluded,matched:batch.length,end:state.searchEnd});
+      send();
+    }
     outer: for (const [url, , published] of links) {
       if(n>=q.num)break;
       if(!withinDays(published,new Date(),state.videoDays))continue;
