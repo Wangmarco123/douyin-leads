@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.3.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.3.1';
+// 抖音商机助手后台版 2.4.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.4.0';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -218,18 +218,24 @@ async function page(url, search) {
   throw Error(phase+'超时（'+detail+'），已停止');
 }
 
-function withinWeek(stamp,now=new Date()){
-  if(/^(刚刚|今天|昨天|前天)/.test(stamp))return true;
-  const rel=stamp.match(/^(\d+)\s*(秒|分钟|小时|天)前$/);
-  if(rel)return Number(rel[1])*({'秒':1,'分钟':60,'小时':3600,'天':86400})[rel[2]]<604800;
+function dayLimit(value){
+  if(!Number.isInteger(value)||value<1||value>365)throw Error('天数必须为1至365的整数');
+  return value;
+}
+function withinDays(stamp,now=new Date(),days=7){
+  if(/^(刚刚|今天)/.test(stamp))return true;
+  if(/^昨天/.test(stamp))return days>1;
+  if(/^前天/.test(stamp))return days>2;
+  const rel=stamp.match(/^(\d+)\s*(秒|分钟|小时|天|周|个月|月|年)前$/);
+  if(rel)return Number(rel[1])*({'秒':1,'分钟':60,'小时':3600,'天':86400,'周':604800,'个月':2592000,'月':2592000,'年':31536000})[rel[2]]<days*86400;
   const m=stamp.match(/^(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2}))?$/);
   if(!m)return false;
   let d=new Date(Number(m[1]||now.getFullYear()),m[2]-1,+m[3],+(m[4]||0),+(m[5]||0));
   if(!m[1] && d>now)d.setFullYear(d.getFullYear()-1);
-  return d.getDate()===+m[3] && d.getMonth()===m[2]-1 && d<=now && now-d<604800000;
+  return d.getDate()===+m[3] && d.getMonth()===m[2]-1 && d<=now && now-d<days*86400000;
 }
 
-async function recent(first,limit,skip=[]){
+async function recent(first,limit,skip=[],days=7){
   const all=new Map(), accepted=new Map();
   let batch=first,idle=0,moved=false;
   state.searchEnd='轮次上限';
@@ -237,7 +243,7 @@ async function recent(first,limit,skip=[]){
     const before=all.size;
     for(const [url,title,stamp] of batch){
       if(!all.has(url)||stamp)all.set(url,stamp);
-      if(!skip.includes(url.split("/").pop()) && withinWeek(stamp))accepted.set(url,[url,title,stamp]);
+      if(!skip.includes(url.split("/").pop()) && withinDays(stamp,new Date(),days))accepted.set(url,[url,title,stamp]);
     }
     state.examined=all.size;
     state.unknown=[...all.values()].filter(v=>!v).length;
@@ -296,6 +302,9 @@ async function run(q) {
   const encoder = new TextEncoder();
 
   try {
+    const prefs=await chrome.storage.local.get({videoDays:7,commentDays:7});
+    state.videoDays=dayLimit(q.videoDays??prefs.videoDays);
+    state.commentDays=dayLimit(q.commentDays??prefs.commentDays);
     badge('跑');
     send();
     expected = 'about:blank';
@@ -307,9 +316,9 @@ async function run(q) {
     if (created.active) { selected = true; aborter.abort(); }
     await guard();
     await chrome.tabs.update(tab, { muted: true });
-    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num,q.skip);
+    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num,q.skip,state.videoDays);
     outer: for (const [url, fallback, published] of links) {
-      if(!withinWeek(published))continue;
+      if(!withinDays(published,new Date(),state.videoDays))continue;
       state.status = '正在读取第 ' + (++n) + ' 个视频';
       send();
       const v = await deepen(await page(url, false)), title = v.title || fallback;

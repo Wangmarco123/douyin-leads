@@ -11,8 +11,8 @@ import time
 import uuid
 from pathlib import Path
 
-APP_VERSION = '2.3.1'
-WORKER_VERSION = '2.3.1'
+APP_VERSION = '2.4.0'
+WORKER_VERSION = '2.4.0'
 HEARTBEAT_TIMEOUT = 10
 base = Path(__file__).resolve().parent
 root = Path(os.environ['LOCALAPPDATA']) / 'DouyinAuthorizedAgent2'
@@ -136,7 +136,6 @@ def age(t,day):
     m=re.fullmatch(r'(\d+)\s*(秒|分钟|小时|天|周|个月|月|年)前',t)
     if m:
         n=int(m[1]);u=m[2]
-        if u in ('个月','月') and n==1:return 9998
         return n*{'秒':1,'分钟':60,'小时':3600,'天':86400,'周':604800,'个月':2592000,'月':2592000,'年':31536000}[u]/86400
     try:
         a=list(map(int,re.findall(r'\d+',t.split()[0])))
@@ -159,14 +158,14 @@ def remember(rows):
         if k:history[k]=1
     write('seen',history)
 
-def review(rows,day):
+def review(rows,day,days=7):
     history=read('seen');customers=read('customers');local=set();result=[]
     for i,r in enumerate(rows,1):
         t=stamp(r);n=age(t,day);k,u=keys(r)
         flag='历史客户' if u and u in customers else '历史同文' if k in history else '批内同文' if k in local else '新记录'
         if k:local.add(k)
-        if n>=7:continue
-        period='近7天'
+        if n>=days:continue
+        period=f'近{days}天'
         result.append((flag!='新记录',n,[i,*body_view(r[:4]),t,period,flag]))
     return [x[2] for x in sorted(result,key=lambda x:x[:2])]
 
@@ -187,8 +186,13 @@ def main():
     p.add_argument('--正文', action='store_true', help='派生正文视图，保留原始记录')
     p.add_argument('--审阅',action='store_true')
     p.add_argument('--登记客户',type=int,nargs='+')
+    p.add_argument('--视频天数',type=int)
+    p.add_argument('--评论天数',type=int)
     p.add_argument('--跳过视频',nargs='+',default=[])
     a = p.parse_args()
+    for days in (a.视频天数,a.评论天数):
+        if days is not None and (a.动作!='启动' or not 1<=days<=365):
+            p.error('仅启动时可指定1至365天')
     if len(a.跳过视频)>100 or any(not re.fullmatch('[0-9]{1,25}',x) for x in a.跳过视频):p.error('仅接受最多100个数字视频编号')
     if (a.审阅 or a.登记客户) and (a.动作!='结果' or a.正文 or a.导出):p.error('审阅和登记仅用于结果')
     if a.正文 and (a.动作!='结果' or a.导出):
@@ -207,9 +211,9 @@ def main():
         if active:
             p.error('已有任务，请先停止')
         if not ready:
-            p.error('后台插件内核未就绪：需要 2.3.1 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
+            p.error('后台插件内核未就绪：需要 2.4.0 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
         remember(s.get('rows',[]))
-        write('job', dict(id=uuid.uuid4().hex, kw=keyword, num=a.数量, skip=a.跳过视频))
+        write('job', dict(id=uuid.uuid4().hex, kw=keyword, num=a.数量, skip=a.跳过视频,videoDays=a.视频天数,commentDays=a.评论天数))
         print('已提交')
         return
     if a.动作 == '停止':
@@ -232,7 +236,7 @@ def main():
         if not s.get('published') or not s.get('captured'):
             rows=[]
         else:
-            rows=review(rows,dt.date.fromisoformat(s['captured']))
+            rows=review(rows,dt.date.fromisoformat(s['captured']),s.get('commentDays',7))
     else:rows=[r[:4] for r in rows]
     if a.动作 == '结果' and a.导出:
         with a.导出.open('x', newline='', encoding='utf-8-sig') as f:
@@ -244,7 +248,7 @@ def main():
         batch=rows[a.起始-1:][:a.条数]
         print(json.dumps([body_view(r) for r in batch] if a.正文 else batch, ensure_ascii=False))
     else:
-        print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 读取终点=s.get('coverage',[]),视频发布时间=s.get('published',[]),候选数=s.get('examined',0),发布时间未知=s.get('unknown',0),搜索终点=s.get('searchEnd',''),程序版本=APP_VERSION), ensure_ascii=False))
+        print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 读取终点=s.get('coverage',[]),视频发布时间=s.get('published',[]),候选数=s.get('examined',0),发布时间未知=s.get('unknown',0),搜索终点=s.get('searchEnd',''),任务视频天数=s.get('videoDays'),任务评论天数=s.get('commentDays'),程序版本=APP_VERSION), ensure_ascii=False))
 
 
 if __name__ == '__main__':

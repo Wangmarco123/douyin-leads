@@ -47,7 +47,9 @@ items.splice(0,items.length,...['甲\n多行\n原文\n3天前 · 上海\n回复'
 })));
 assert.deepEqual(Array.from(inspect('read').rows,r=>Array.from(r).slice(0,2)),[['甲','多行\n原文'],['甲','普通评论'],['甲','正文']]);
 console.log('PASS rendered text');
-const week=vm.runInContext('withinWeek',sandbox);
+const limit=vm.runInContext('dayLimit',sandbox);
+for(const x of [0,-1,366,1.5,'7'])assert.throws(()=>limit(x));
+const week=vm.runInContext('withinDays',sandbox);
 const now=new Date(2026,11,21,12);
 for(const value of ['昨天','6天前','1小时前','2026-12-15','12月21日'])assert(week(value,now));
 for(const value of ['7天前','8天前','','上周','12-14','12-22','2026-02-30'])assert(!week(value,now));
@@ -61,3 +63,9 @@ document.hasFocus=()=>false;
 assert.equal(inspect('deep').progress,'滚动中');
 assert(box.scrollTop>0);
 console.log('PASS document scroll');
+
+assert(!week('昨天',now,1));
+assert(week('8天前',now,9));
+assert(week('11个月前',now,365));
+assert(!week('1年前',now,365));
+assert(!week('30天前',now,30));

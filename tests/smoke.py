@@ -30,8 +30,12 @@ with tempfile.TemporaryDirectory() as folder:
     cli('启动','测试','--已获许可',fail=True)
     message()
     cli('启动','测试',fail=True)
-    cli('启动','测试','--已获许可')
+    for flag in ['--视频天数','--评论天数']:
+        for bad in ['0','366','1.5']:
+            cli('启动','测试','--已获许可',flag,bad,fail=True)
+    cli('启动','测试','--已获许可','--视频天数','365','--评论天数','1')
     q=message()
+    assert (q['videoDays'],q['commentDays'])==(365,1)
     assert q['kw']=='测试'
     cli('启动','其他','--已获许可',fail=True)
     rows=[['https://example.org','样例','匿名','=1+1']]*2
@@ -70,6 +74,9 @@ with tempfile.TemporaryDirectory() as folder:
     for t in ['7天前','1月前','168小时前','12-14','']:
         assert not app['review']([['url','t','n','x',t,'D']],day)
     assert app['review'](data,day)[-1][-2]=='近7天'
+    assert len(app['review'](data,day,365))==3
+    assert not app['review'](data,day,1)
+    assert len(app['review'](data,day,30))==2
     app['remember'](data[:1])
     assert app['review'](data[:1],day)[0][-1]=='历史同文'
     app['write']('customers',{app['keys'](data[0])[1]:1})
