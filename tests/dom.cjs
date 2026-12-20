@@ -54,3 +54,10 @@ for(const value of ['7天前','8天前','','上周','12-14','12-22','2026-02-30'
 console.log('PASS recent videos');
 vm.runInContext("state={}",sandbox);
 vm.runInContext("recent([['old','t','7天前'],['unknown','t',''],['a','t','昨天'],['b','t','2天前']],1)",sandbox).then(x=>{assert.equal(x.length,1);assert.equal(x[0][0],'a')});
+vm.runInContext("recent([['https://example.org/10','t','昨天'],['https://example.org/11','t','昨天']],1,['10'])",sandbox).then(x=>assert.equal(x[0][0],'https://example.org/11'));
+const box={scrollTop:0,scrollHeight:1600,clientHeight:400};
+document.scrollingElement=box;
+document.hasFocus=()=>false;
+assert.equal(inspect('deep').progress,'滚动中');
+assert(box.scrollTop>0);
+console.log('PASS document scroll');

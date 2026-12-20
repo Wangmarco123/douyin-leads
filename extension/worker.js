@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.3.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.3.0';
+// 抖音商机助手后台版 2.3.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.3.1';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -82,8 +82,29 @@ function inspect(mode) {
   const visible = e => e?.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const find = (s, r = document) => [...r.querySelectorAll(s)].filter(visible);
   if (/验证码|完成验证|安全验证|访问过于频繁|请先登录|登录后查看|登录后搜索/.test(document.body.innerText) || find('iframe[src*="captcha"],[data-e2e="login-modal"]').length) return { block: true };
+  function advance(nodes,search) {
+    const containers=new Map();
+    for(const node of nodes) {
+      for(let box=node.parentElement;box && box!==document.body;box=box.parentElement){
+        if(box.clientHeight<60 || box.scrollHeight<=box.clientHeight+1)continue;
+        if(box!==document.scrollingElement && !/auto|scroll/.test(getComputedStyle(box).overflowY))continue;
+        containers.set(box,(containers.get(box)||0)+1);
+      }
+    }
+    const root=document.scrollingElement;
+    if(root && root.scrollHeight>root.clientHeight+1 && !containers.has(root))containers.set(root,0);
+    const ranked=[...containers].sort(([a,x],[b,y])=>y-x);
+    for(const [box,count] of ranked){
+      if(!search && count===1 && nodes.length>1 && box!==root)continue;
+      const top=box.scrollTop;
+      if(top+box.clientHeight>=box.scrollHeight-2)continue;
+      box.scrollTop+=Math.max(1,Math.floor(box.clientHeight*.85));
+      if(box.scrollTop>top)return '滚动中';
+    }
+    return ranked.length?'底部无新增':'没有可滚动区域';
+  }
   if (mode === 'search' || mode==='more') {
-    const links = [];
+    const links = [], cards=[];
     const anchors = find('a[href]');
     for (const a of anchors) {
       const u = new URL(a.href, location.href);
@@ -102,15 +123,11 @@ function inspect(mode) {
       const stamp=[label,...(card.innerText||'').split(/\n|[·•・]/).reverse()].filter(Boolean)
         .map(x=>x.trim().replace(/^发布(?:于|时间)?[：:\s]*/, ''))
         .find(x=>/^(刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(\s+\d{1,2}:\d{2})?$/.test(x))||'';
+      cards.push(a);
       links.push([location.origin+'/video/'+id,a.innerText.trim() || a.title || a.querySelector('img')?.alt || '',stamp]);
     }
-    if(mode==='more' && anchors.length){
-      let box=anchors.find(a=>a.pathname?.startsWith('/video/')||a.href.includes('modal_id='))?.parentElement;
-      while(box && box!==document.body && !(box.scrollHeight>box.clientHeight && /scroll|auto/.test(getComputedStyle(box).overflowY)))box=box.parentElement;
-      if(!box || box===document.body)box=document.scrollingElement;
-      if(box)box.scrollTop+=Math.max(1,Math.floor(box.clientHeight*.8));
-    }
-    return { links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
+    const progress=mode==='more'?advance(cards,true):'初始页';
+    return {progress, links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
   }
   const title = find('[data-e2e="video-desc"],[data-e2e="video-title"],h1')[0]?.innerText.trim();
   const items = find('[data-e2e="comment-item"],[data-e2e="comment-list-item"]');
@@ -149,20 +166,7 @@ function inspect(mode) {
     const time = (el.innerText||'').split(/\r?\n/).map(x=>x.trim()).find(x=>/^(?:刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(?:\s+\d{1,2}:\d{2})?(?:\s*[·•・].*)?$/.test(x)) || '';
     if (text.trim()) rows.push([name,text,time.split(/[·•・]/)[0].trim(),user?.pathname?.match(/^\/user\/([\w-]+)/)?.[1]||'']);
   }
-  let progress = '无独立滚动区';
-  if (mode==='deep' && items.length) {
-    let box=items[0].parentElement;
-    while(box && box!==document.body && box!==document.documentElement) {
-      if (box.clientHeight>0 && box.scrollHeight>box.clientHeight &&
-          /auto|scroll/.test(getComputedStyle(box).overflowY) && !box.querySelector('video')) {
-        const before=box.scrollTop;
-        box.scrollTop+=Math.max(1,Math.floor(box.clientHeight*0.75));
-        progress=box.scrollTop>before?'滚动中':'底部无新增';
-        break;
-      }
-      box=box.parentElement;
-    }
-  }
+  const progress=mode==='deep' && items.length?advance(items,false):'无可读项';
   return { title, rows, progress, items:items.length, button:!!button,
     empty: !items.length && /暂无评论|还没有评论|快来抢首评/.test(document.body.innerText) };
 }
@@ -225,23 +229,27 @@ function withinWeek(stamp,now=new Date()){
   return d.getDate()===+m[3] && d.getMonth()===m[2]-1 && d<=now && now-d<604800000;
 }
 
-async function recent(first,limit){
+async function recent(first,limit,skip=[]){
   const all=new Map(), accepted=new Map();
-  let batch=first,idle=0;
-  for(let i=0;i<=24;i++){
+  let batch=first,idle=0,moved=false;
+  state.searchEnd='轮次上限';
+  for(let i=0;i<=60;i++){
     const before=all.size;
     for(const [url,title,stamp] of batch){
       if(!all.has(url)||stamp)all.set(url,stamp);
-      if(withinWeek(stamp))accepted.set(url,[url,title,stamp]);
+      if(!skip.includes(url.split("/").pop()) && withinWeek(stamp))accepted.set(url,[url,title,stamp]);
     }
     state.examined=all.size;
     state.unknown=[...all.values()].filter(v=>!v).length;
-    if(accepted.size>=limit||i===24)break;
-    idle=before===all.size?idle+1:0;
+    if(accepted.size>=limit){state.searchEnd='已满足数量';break;}
+    if(i===60)break;
+    idle=!moved && before===all.size?idle+1:0;
     if(idle>=5)break;
     if(!await guard())throw Error('标签不可用，已停止');
     const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['more']});
     if(r.block)throw Error('需要登录或验证，已停止');
+    moved=r.progress==='滚动中';
+    state.searchEnd=moved?'轮次上限':r.progress;
     batch=r.links||[];
     await sleep(1200);
   }
@@ -299,7 +307,7 @@ async function run(q) {
     if (created.active) { selected = true; aborter.abort(); }
     await guard();
     await chrome.tabs.update(tab, { muted: true });
-    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num);
+    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num,q.skip);
     outer: for (const [url, fallback, published] of links) {
       if(!withinWeek(published))continue;
       state.status = '正在读取第 ' + (++n) + ' 个视频';
