@@ -40,3 +40,10 @@ listeners.select({tabId:13});
 assert.equal(vm.runInContext('selected && aborter.signal.aborted',sandbox),true);
 assert.doesNotMatch(source,/\.click\(|tabs\.remove\(|active:\s*true,\s*url/);
 console.log('PASS selection guard');
+document.body.innerText='';
+const author = node({innerText:'甲'});
+items.splice(0,items.length,...['甲\n多行\n原文\n3天前 · 上海\n回复','甲\n作者\n普通评论\n2025-10-23\n分享','甲\n正文\n10\n回复'].map(innerText=>node({
+  innerText,querySelectorAll:s=>s.startsWith('a[href')?[node({innerText:''}),author]:[]
+})));
+assert.deepEqual(Array.from(inspect('read').rows,r=>Array.from(r)),[['甲','多行\n原文'],['甲','普通评论'],['甲','正文']]);
+console.log('PASS rendered text');

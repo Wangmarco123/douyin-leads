@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.2.2：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.2.2';
+// 抖音商机助手后台版 2.2.3：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.2.3';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -99,11 +99,36 @@ function inspect(mode) {
   const items = find('[data-e2e="comment-item"],[data-e2e="comment-list-item"]');
   const button = find('[data-e2e="video-comment-icon"],[data-e2e="video-comment-count"],button[aria-label="评论"],[role="button"][aria-label="评论"]')[0];
   const rows = [];
+  // Use rendered lines only. Preserve the body even when dynamic CSS changes.
+  function extractLines(el, nick) {
+    const lines = (el.innerText || '').split(/\r?\n/);
+    const first = lines.findIndex(x=>x.trim());
+    if (first<0) return ['', ''];
+    let start = first;
+    const header = lines[first].trim();
+    const time = /^(?:刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(?:\s+\d{1,2}:\d{2})?(?:\s*[·•・]\s*.*)?$/;
+    let end = lines.findIndex((x,i)=>i>first && time.test(x.trim()));
+    if (end<0) end=lines.length;
+    if (nick && (header===nick || header.startsWith(nick+' '))) start++;
+    else if (nick && header.startsWith(nick)) lines[first]=lines[first].trimStart().slice(nick.length);
+    if (!nick && end<lines.length && end-first>=2) {nick=header;start++;}
+    if (start>first && /^(作者|置顶|作者置顶)$/.test(lines[start]?.trim())) start++;
+    if (end===lines.length) {
+      while (end>start+1 && /^(?:回复|分享|举报|展开\d+条回复|收起|点赞|赞|\d+(?:\.\d+)?万?)$/.test(lines[end-1].trim())) end--;
+    }
+    return [nick,lines.slice(start,end).join('\n')];
+  }
   for (const el of items) {
-    const name = find('a[href*="/user/"],[data-e2e="comment-user-name"]',el)[0]?.innerText.trim() || '';
-    const content = find('[data-e2e="comment-content"],[data-e2e="comment-text"],[data-e2e="comment-item-content"],.comment-content',el)[0];
-    const parts = find('.comment-item-content,.comment-text,.distinguish',el).filter(e=>!e.closest('a,button'));
-    const text = content?.innerText || (parts.length===1 ? parts[0].innerText : '');
+    const user = find('a[href*="/user/"],[data-e2e="comment-user-name"]',el).find(e=>e.innerText?.trim());
+    let name = user?.innerText.trim() || '';
+    const content = find('[data-e2e="comment-content"],[data-e2e="comment-text"],[data-e2e="comment-item-content"],.comment-content,.comment-item-content,.comment-text',el)[0];
+    const parts = find('.distinguish',el).filter(e=>!e.closest('a,button'));
+    let text = content?.innerText || '';
+    if (!text.trim()) {
+      const [who,body] = extractLines(el,name);
+      name=who;
+      text=parts.length===1 && parts[0].innerText.trim() ? parts[0].innerText : body;
+    }
     if (text.trim()) rows.push([name,text]);
   }
   return { title, rows, items:items.length, button:!!button,
@@ -148,7 +173,7 @@ async function page(url, search) {
       '评论入口 '+Number(r.button)+'，评论项 '+r.items+'，可读 '+count;
     stable = last === count ? stable+1 : 0;
     last = count;
-    if (count && stable>=2) {
+    if (count && stable>=2 && (search || count>=r.items || stable>=6)) {
       if (!search && r.items>count) state.partial = true;
       return search ? r.links : r;
     }
@@ -184,6 +209,8 @@ async function run(q) {
       const v = await page(url, false), title = v.title || fallback;
       if (!title && v.rows.length) state.missingTitle = true;
       state.videos = n;
+      state.perVideo ??= [];
+      state.perVideo.push(v.rows.length);
       for (const [name, c] of v.rows) {
         if (!await guard()) throw Error('标签不可用，已停止');
         const row = [url, title, name, c];
