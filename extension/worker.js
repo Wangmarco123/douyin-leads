@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.4.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.4.1';
+// 抖音商机助手后台版 2.5.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.5.0';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -77,11 +77,12 @@ chrome.alarms.onAlarm.addListener(connect);
 connect();
 
 // 此函数会被序列化后在抖音页面执行，不能引用外部变量。
-function inspect(mode) {
+function inspect(mode,recheck=false) {
   if (!document.body) return { waiting:true };
   const visible = e => e?.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const find = (s, r = document) => [...r.querySelectorAll(s)].filter(visible);
   if (/验证码|完成验证|安全验证|访问过于频繁|请先登录|登录后查看|登录后搜索/.test(document.body.innerText) || find('iframe[src*="captcha"],[data-e2e="login-modal"]').length) return { block: true };
+  let extent=0;
   function advance(nodes,search) {
     const containers=new Map();
     for(const node of nodes) {
@@ -94,12 +95,21 @@ function inspect(mode) {
     const root=document.scrollingElement;
     if(root && root.scrollHeight>root.clientHeight+1 && !containers.has(root))containers.set(root,0);
     const ranked=[...containers].sort(([a,x],[b,y])=>y-x);
+    extent=ranked[0]?.[0].scrollHeight||0;
     for(const [box,count] of ranked){
       if(!search && count===1 && nodes.length>1 && box!==root)continue;
       const top=box.scrollTop;
       if(top+box.clientHeight>=box.scrollHeight-2)continue;
       box.scrollTop+=Math.max(1,Math.floor(box.clientHeight*.85));
       if(box.scrollTop>top)return '滚动中';
+    }
+    // Reapproach the bottom once after delayed loading stalls.
+    if(recheck){
+      const box=ranked.find(([b])=>b.scrollTop>2)?.[0];
+      if(box){
+        box.scrollTop=Math.max(0,box.scrollTop-Math.floor(box.clientHeight*.6));
+        return '回滚复查';
+      }
     }
     return ranked.length?'底部无新增':'没有可滚动区域';
   }
@@ -124,12 +134,12 @@ function inspect(mode) {
         .map(x=>x.trim().replace(/^发布(?:于|时间)?[：:\s]*/, ''))
         .find(x=>/^(刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(\s+\d{1,2}:\d{2})?$/.test(x))||'';
       cards.push(a);
-      links.push([location.origin+'/video/'+id,a.innerText.trim() || a.title || a.querySelector('img')?.alt || '',stamp]);
+      links.push([location.origin+'/video/'+id,find('[data-e2e="video-desc"],[data-e2e="video-title"]',card)[0]?.innerText?.trim() || a.innerText.trim() || a.title || a.querySelector('img')?.alt || '',stamp]);
     }
     const progress=mode==='more'?advance(cards,true):'初始页';
-    return {progress, links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
+    return {progress, extent, links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
   }
-  const title = find('[data-e2e="video-desc"],[data-e2e="video-title"],h1')[0]?.innerText.trim();
+  const title = (find('[data-e2e="video-desc"],[data-e2e="video-title"]')[0] || find('h1')[0])?.innerText.trim();
   const items = find('[data-e2e="comment-item"],[data-e2e="comment-list-item"]');
   const button = find('[data-e2e="video-comment-icon"],[data-e2e="video-comment-count"],button[aria-label="评论"],[role="button"][aria-label="评论"]')[0];
   const rows = [];
@@ -169,12 +179,22 @@ function inspect(mode) {
     if (text.trim()) rows.push([name,text,time.split(/[·•・]/)[0].trim(),user?.pathname?.match(/^\/user\/([\w-]+)/)?.[1]||'']);
   }
   const progress=mode==='deep' && items.length?advance(items,false):'无可读项';
-  return { title, rows, progress, items:items.length, button:!!button,
+  return { title, rows, progress, extent, items:items.length, button:!!button,
     empty: !items.length && /暂无评论|还没有评论|快来抢首评/.test(document.body.innerText) };
 }
 
-function placeholder(value) {
-  return /^[.·…\s]+$/.test(value);
+function related(title,keyword){
+  const clean=x=>String(x||'').normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
+  const value=clean(String(title||'').split('\n').filter(line=>!line.trim().startsWith('@')).join(' '));
+  const terms=String(keyword||'').trim().split(/\s+/u);
+  return terms.every(term=>clean(term) && value.includes(clean(term)));
+}
+
+function placeholder(value,nick='') {
+  const lines=value.split('\n').map(x=>x.trim()).filter(Boolean);
+  if(nick && lines[0]===nick.split('\n')[0])lines.shift();
+  if(lines[0]==='作者')lines.shift();
+  return /^[.·…\s]+$/.test(lines.join(''));
 }
 
 async function guard() {
@@ -215,6 +235,7 @@ async function page(url, search) {
       '评论入口 '+Number(r.button)+'，评论项 '+r.items+'，可读 '+count;
     stable = last === count ? stable+1 : 0;
     last = count;
+    if(!search && count && stable<6 && r.rows.some(row=>placeholder(row[1],row[0])))continue;
     if (count && stable>=2 && (search || count>=r.items || stable>=6)) {
       if (!search && r.items>count) state.partial = true;
       return search ? r.links : r;
@@ -241,26 +262,40 @@ function withinDays(stamp,now=new Date(),days=7){
   return d.getDate()===+m[3] && d.getMonth()===m[2]-1 && d<=now && now-d<days*86400000;
 }
 
-async function recent(first,limit,skip=[],days=7){
+async function recent(first,limit,skip=[],days=7,keyword=""){
   const all=new Map(), accepted=new Map();
-  let batch=first,idle=0,moved=false;
+  let batch=first,idle=0,moved=false,rechecked=false;
+  const offTopic=new Set();
+  let height=0;
   state.searchEnd='轮次上限';
-  for(let i=0;i<=60;i++){
+  for(let i=0;i<=90;i++){
     const before=all.size;
     for(const [url,title,stamp] of batch){
       if(!all.has(url)||stamp)all.set(url,stamp);
-      if(!skip.includes(url.split("/").pop()) && withinDays(stamp,new Date(),days))accepted.set(url,[url,title,stamp]);
+      if(skip.includes(url.split("/").pop()) || !withinDays(stamp,new Date(),days))continue;
+      if(keyword && !related(title,keyword)){
+        if(!accepted.has(url))offTopic.add(url);
+        continue;
+      }
+      offTopic.delete(url);
+      accepted.set(url,[url,title,stamp]);
     }
+    state.excluded=offTopic.size;
+    state.searchRounds=i;
     state.examined=all.size;
     state.unknown=[...all.values()].filter(v=>!v).length;
     if(accepted.size>=limit){state.searchEnd='已满足数量';break;}
-    if(i===60)break;
+    if(i===90)break;
     idle=!moved && before===all.size?idle+1:0;
-    if(idle>=5)break;
+    if(idle>=8)break;
+    const recheck=idle===3 && !rechecked;
+    if(recheck)rechecked=true;
     if(!await guard())throw Error('标签不可用，已停止');
-    const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['more']});
+    const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['more',recheck]});
     if(r.block)throw Error('需要登录或验证，已停止');
-    moved=r.progress==='滚动中';
+    moved=['滚动中','回滚复查'].includes(r.progress)||r.extent>height;
+    height=r.extent;
+    state.searchExtent=height;
     state.searchEnd=moved?'轮次上限':r.progress;
     batch=r.links||[];
     await sleep(1200);
@@ -281,18 +316,21 @@ async function deepen(first) {
     }
   }
   collect(first.rows);
-  let reason='轮次上限',idle=0;
-  for(let i=0;i<80;i++){
+  let reason='轮次上限',idle=0,rechecked=false,height=0;
+  for(let i=0;i<120;i++){
     if(!await guard()) throw Error('标签不可用，已停止');
-    const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['deep']});
+    const recheck=idle===3 && !rechecked;
+    if(recheck)rechecked=true;
+    const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['deep',recheck]});
     aborter.signal.throwIfAborted();
     if(r.block) throw Error('需要登录或验证，已停止');
     if(r.waiting) throw Error('页面跳转，已停止');
     const before=rows.length;
     collect(r.rows);
     if(r.items>r.rows.length) state.partial=true;
-    idle=(r.progress==='滚动中'||rows.length>before)?0:idle+1;
-    if(idle>=4){reason=r.progress;break;}
+    idle=(['滚动中','回滚复查'].includes(r.progress)||rows.length>before||r.extent>height)?0:idle+1;
+    height=r.extent;
+    if(idle>=6){reason=r.progress;break;}
     if(rows.length+state.read>=MAX_ROWS){reason='条数上限';break;}
     await sleep(1100);
   }
@@ -327,13 +365,22 @@ async function run(q) {
     if (created.active) { selected = true; aborter.abort(); }
     await guard();
     await chrome.tabs.update(tab, { muted: true });
-    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num,q.skip,state.videoDays);
-    outer: for (const [url, fallback, published] of links) {
+    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num+2,q.skip,state.videoDays,q.kw);
+    outer: for (const [url, , published] of links) {
+      if(n>=q.num)break;
       if(!withinDays(published,new Date(),state.videoDays))continue;
-      state.status = '正在读取第 ' + (++n) + ' 个视频';
+      state.status = '正在读取第 ' + (n+1) + ' 个视频';
       send();
-      const v = await deepen(await page(url, false)), title = v.title || fallback;
-      const unresolved=v.rows.filter(row=>placeholder(row[1])).length;
+      const first=await page(url,false);
+      if(!related(first.title,q.kw)){
+        state.rejected=(state.rejected||0)+1;
+        continue;
+      }
+      const v=await deepen(first), title=v.title;
+      n++;
+      state.accepted??=[];
+      state.accepted.push([url,title.slice(0,240)]);
+      const unresolved=v.rows.filter(row=>placeholder(row[1],row[0])).length;
       if(unresolved){
         state.partial=true;
         state.placeholders=(state.placeholders||0)+unresolved;
@@ -362,6 +409,7 @@ async function run(q) {
       }
     }
     await guard();
+    if(n>=q.num)state.searchEnd='已满足数量';
     state.truncated = truncated;
     state.status = '完成 ' + n + ' 个视频 · ' + state.read + ' 条已读评论' + (truncated ? ' · 达到回传上限，仅返回已收集部分' : '') + ' · 待 AI 智能体判定';
   } catch (e) {

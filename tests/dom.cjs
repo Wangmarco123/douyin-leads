@@ -77,3 +77,17 @@ items.splice(0,items.length,...['正文','...'].map(body=>node({
 assert.deepEqual(Array.from(inspect('read').rows,r=>r[1]),['正文','...']);
 assert(vm.runInContext("placeholder('…')&&!placeholder('...有需求')",sandbox));
 console.log('PASS placeholders');
+
+const matches=vm.runInContext('related',sandbox);
+assert(matches('工业数字 孪生平台','数字孪生'));
+assert(!matches('实时通话 GPT','数字孪生 GPT'));
+assert(!matches('@数字孪生\n摄影','数字孪生'));
+assert(!matches('','数字孪生'));
+assert(matches('Three.JS 建模','three.js'));
+assert(vm.runInContext("placeholder('甲\\n作者\\n...','甲\\n作者')",sandbox));
+box.scrollTop=1200;
+const retry=inspect('deep',true);
+assert.equal(retry.progress,'回滚复查');
+assert.equal(retry.extent,1600);
+assert(box.scrollTop<1200);
+console.log('PASS topic and scroll recheck');
