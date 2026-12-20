@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.2.3：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.2.3';
+// 抖音商机助手后台版 2.3.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.3.0';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -82,7 +82,7 @@ function inspect(mode) {
   const visible = e => e?.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const find = (s, r = document) => [...r.querySelectorAll(s)].filter(visible);
   if (/验证码|完成验证|安全验证|访问过于频繁|请先登录|登录后查看|登录后搜索/.test(document.body.innerText) || find('iframe[src*="captcha"],[data-e2e="login-modal"]').length) return { block: true };
-  if (mode === 'search') {
+  if (mode === 'search' || mode==='more') {
     const links = [];
     const anchors = find('a[href]');
     for (const a of anchors) {
@@ -90,8 +90,25 @@ function inspect(mode) {
       if (u.origin !== location.origin) continue;
       const id = u.pathname.match(/^\/video\/(\d+)\/?$/)?.[1] ||
         (/^\/(?:search\/|user\/|$)/.test(u.pathname) && u.searchParams.get('modal_id'));
-      if (id && /^\d+$/.test(id)) links.push([location.origin+'/video/'+id,
-        a.innerText.trim() || a.title || a.querySelector('img')?.alt || '']);
+      if (!id || !/^\d+$/.test(id)) continue;
+      let card=a;
+      for(let n=0;n<6 && card.parentElement && card.parentElement!==document.body;n++){
+        const parent=card.parentElement;
+        if(parent.querySelectorAll('a[href*="/video/"],a[href*="modal_id="]').length>1)break;
+        card=parent;
+        if(card.matches('li,[data-e2e*="search-card"]'))break;
+      }
+      const label=find('time,[data-e2e*="publish-time"],[data-e2e="video-time"]',card)[0]?.innerText;
+      const stamp=[label,...(card.innerText||'').split(/\n|[·•・]/).reverse()].filter(Boolean)
+        .map(x=>x.trim().replace(/^发布(?:于|时间)?[：:\s]*/, ''))
+        .find(x=>/^(刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(\s+\d{1,2}:\d{2})?$/.test(x))||'';
+      links.push([location.origin+'/video/'+id,a.innerText.trim() || a.title || a.querySelector('img')?.alt || '',stamp]);
+    }
+    if(mode==='more' && anchors.length){
+      let box=anchors.find(a=>a.pathname?.startsWith('/video/')||a.href.includes('modal_id='))?.parentElement;
+      while(box && box!==document.body && !(box.scrollHeight>box.clientHeight && /scroll|auto/.test(getComputedStyle(box).overflowY)))box=box.parentElement;
+      if(!box || box===document.body)box=document.scrollingElement;
+      if(box)box.scrollTop+=Math.max(1,Math.floor(box.clientHeight*.8));
     }
     return { links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
   }
@@ -129,9 +146,24 @@ function inspect(mode) {
       name=who;
       text=parts.length===1 && parts[0].innerText.trim() ? parts[0].innerText : body;
     }
-    if (text.trim()) rows.push([name,text]);
+    const time = (el.innerText||'').split(/\r?\n/).map(x=>x.trim()).find(x=>/^(?:刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(?:\s+\d{1,2}:\d{2})?(?:\s*[·•・].*)?$/.test(x)) || '';
+    if (text.trim()) rows.push([name,text,time.split(/[·•・]/)[0].trim(),user?.pathname?.match(/^\/user\/([\w-]+)/)?.[1]||'']);
   }
-  return { title, rows, items:items.length, button:!!button,
+  let progress = '无独立滚动区';
+  if (mode==='deep' && items.length) {
+    let box=items[0].parentElement;
+    while(box && box!==document.body && box!==document.documentElement) {
+      if (box.clientHeight>0 && box.scrollHeight>box.clientHeight &&
+          /auto|scroll/.test(getComputedStyle(box).overflowY) && !box.querySelector('video')) {
+        const before=box.scrollTop;
+        box.scrollTop+=Math.max(1,Math.floor(box.clientHeight*0.75));
+        progress=box.scrollTop>before?'滚动中':'底部无新增';
+        break;
+      }
+      box=box.parentElement;
+    }
+  }
+  return { title, rows, progress, items:items.length, button:!!button,
     empty: !items.length && /暂无评论|还没有评论|快来抢首评/.test(document.body.innerText) };
 }
 
@@ -182,6 +214,71 @@ async function page(url, search) {
   throw Error(phase+'超时（'+detail+'），已停止');
 }
 
+function withinWeek(stamp,now=new Date()){
+  if(/^(刚刚|今天|昨天|前天)/.test(stamp))return true;
+  const rel=stamp.match(/^(\d+)\s*(秒|分钟|小时|天)前$/);
+  if(rel)return Number(rel[1])*({'秒':1,'分钟':60,'小时':3600,'天':86400})[rel[2]]<604800;
+  const m=stamp.match(/^(?:(\d{4})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2}))?$/);
+  if(!m)return false;
+  let d=new Date(Number(m[1]||now.getFullYear()),m[2]-1,+m[3],+(m[4]||0),+(m[5]||0));
+  if(!m[1] && d>now)d.setFullYear(d.getFullYear()-1);
+  return d.getDate()===+m[3] && d.getMonth()===m[2]-1 && d<=now && now-d<604800000;
+}
+
+async function recent(first,limit){
+  const all=new Map(), accepted=new Map();
+  let batch=first,idle=0;
+  for(let i=0;i<=24;i++){
+    const before=all.size;
+    for(const [url,title,stamp] of batch){
+      if(!all.has(url)||stamp)all.set(url,stamp);
+      if(withinWeek(stamp))accepted.set(url,[url,title,stamp]);
+    }
+    state.examined=all.size;
+    state.unknown=[...all.values()].filter(v=>!v).length;
+    if(accepted.size>=limit||i===24)break;
+    idle=before===all.size?idle+1:0;
+    if(idle>=5)break;
+    if(!await guard())throw Error('标签不可用，已停止');
+    const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['more']});
+    if(r.block)throw Error('需要登录或验证，已停止');
+    batch=r.links||[];
+    await sleep(1200);
+  }
+  return [...accepted.values()].slice(0,limit);
+}
+
+async function deepen(first) {
+  if(first.empty) return {...first,reason:'暂无评论'};
+  const rows=[], maxima=new Map();
+  function collect(batch) {
+    const counts=new Map();
+    for(const row of batch) {
+      const k=JSON.stringify([row[3]||row[0],row[1]]);
+      const count=(counts.get(k)||0)+1;
+      counts.set(k,count);
+      if(count>(maxima.get(k)||0)){rows.push(row);maxima.set(k,count);}
+    }
+  }
+  collect(first.rows);
+  let reason='轮次上限',idle=0;
+  for(let i=0;i<80;i++){
+    if(!await guard()) throw Error('标签不可用，已停止');
+    const [{result:r}]=await chrome.scripting.executeScript({target:{tabId:tab},func:inspect,args:['deep']});
+    aborter.signal.throwIfAborted();
+    if(r.block) throw Error('需要登录或验证，已停止');
+    if(r.waiting) throw Error('页面跳转，已停止');
+    const before=rows.length;
+    collect(r.rows);
+    if(r.items>r.rows.length) state.partial=true;
+    idle=(r.progress==='滚动中'||rows.length>before)?0:idle+1;
+    if(idle>=4){reason=r.progress;break;}
+    if(rows.length+state.read>=MAX_ROWS){reason='条数上限';break;}
+    await sleep(1100);
+  }
+  return {...first,rows,reason};
+}
+
 async function run(q) {
   selected = false;
   busy = true;
@@ -202,18 +299,23 @@ async function run(q) {
     if (created.active) { selected = true; aborter.abort(); }
     await guard();
     await chrome.tabs.update(tab, { muted: true });
-    const links = new Map(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true));
-    outer: for (const [url, fallback] of [...links].slice(0, q.num)) {
+    const links = await recent(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true), q.num);
+    outer: for (const [url, fallback, published] of links) {
+      if(!withinWeek(published))continue;
       state.status = '正在读取第 ' + (++n) + ' 个视频';
       send();
-      const v = await page(url, false), title = v.title || fallback;
+      const v = await deepen(await page(url, false)), title = v.title || fallback;
       if (!title && v.rows.length) state.missingTitle = true;
       state.videos = n;
       state.perVideo ??= [];
-      state.perVideo.push(v.rows.length);
-      for (const [name, c] of v.rows) {
+      state.perVideo.push(0);
+      state.coverage ??= [];
+      state.coverage.push(v.reason);
+      state.published ??= [];
+      state.published.push(published);
+      for (const [name, c, stamp, uid] of v.rows) {
         if (!await guard()) throw Error('标签不可用，已停止');
-        const row = [url, title, name, c];
+        const row = [url, title, name, c, stamp, uid];
         const bytes = encoder.encode(JSON.stringify(row)).length + 1;
         if (state.rows.length >= MAX_ROWS || outBytes + bytes > MAX_BYTES) {
           truncated = true;
@@ -222,6 +324,7 @@ async function run(q) {
         state.rows.push(row);
         outBytes += bytes;
         state.read++;
+        state.perVideo[n-1]++;
         if (state.read % 100 === 0) send();
       }
     }

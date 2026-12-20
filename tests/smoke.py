@@ -61,3 +61,19 @@ with tempfile.TemporaryDirectory() as folder:
         record=['','','甲',raw]
         assert view(record)[3]==expected and record[3]==raw
 print('PASS body view',app['APP_VERSION'])
+with tempfile.TemporaryDirectory() as folder:
+    os.environ['LOCALAPPDATA']=folder
+    app=runpy.run_path(str(base/'agent.py'))
+    day=app['dt'].date(2026,12,21)
+    data=[['url','标题','甲','项目预算','6天前','A'],['url','标题','乙','问价','1月前','B'],['url','标题','甲','其他','昨天','C']]
+    assert [x[0] for x in app['review'](data,day)]==[3,1]
+    for t in ['7天前','1月前','168小时前','12-14','']:
+        assert not app['review']([['url','t','n','x',t,'D']],day)
+    assert app['review'](data,day)[-1][-2]=='近7天'
+    app['remember'](data[:1])
+    assert app['review'](data[:1],day)[0][-1]=='历史同文'
+    app['write']('customers',{app['keys'](data[0])[1]:1})
+    assert app['review'](data,day)[-1][-1]=='历史客户'
+    assert app['review'](data,day)[0][-1]=='新记录'
+    assert app['age']('11-20',day)==31
+print('PASS history and time')

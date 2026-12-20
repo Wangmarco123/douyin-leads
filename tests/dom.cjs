@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../extension/worker.js'),'utf8');
 const location = new URL('https://www.douyin.com/search/test?type=video');
-const node = fields => ({getClientRects:()=>[1], closest:()=>null, querySelector:()=>null, ...fields});
+const node = fields => ({getClientRects:()=>[1], closest:()=>null, querySelectorAll:()=>[],querySelector:()=>null, ...fields});
 const anchors = ['/video/12?x=1','/search/test?modal_id=34','/user/a?modal_id=56',
   'https://example.org/video/98','/search/test?modal_id=invalid'].map(path=>{
     const url = new URL(path,location);
@@ -45,5 +45,12 @@ const author = node({innerText:'甲'});
 items.splice(0,items.length,...['甲\n多行\n原文\n3天前 · 上海\n回复','甲\n作者\n普通评论\n2025-10-23\n分享','甲\n正文\n10\n回复'].map(innerText=>node({
   innerText,querySelectorAll:s=>s.startsWith('a[href')?[node({innerText:''}),author]:[]
 })));
-assert.deepEqual(Array.from(inspect('read').rows,r=>Array.from(r)),[['甲','多行\n原文'],['甲','普通评论'],['甲','正文']]);
+assert.deepEqual(Array.from(inspect('read').rows,r=>Array.from(r).slice(0,2)),[['甲','多行\n原文'],['甲','普通评论'],['甲','正文']]);
 console.log('PASS rendered text');
+const week=vm.runInContext('withinWeek',sandbox);
+const now=new Date(2026,11,21,12);
+for(const value of ['昨天','6天前','1小时前','2026-12-15','12月21日'])assert(week(value,now));
+for(const value of ['7天前','8天前','','上周','12-14','12-22','2026-02-30'])assert(!week(value,now));
+console.log('PASS recent videos');
+vm.runInContext("state={}",sandbox);
+vm.runInContext("recent([['old','t','7天前'],['unknown','t',''],['a','t','昨天'],['b','t','2天前']],1)",sandbox).then(x=>{assert.equal(x.length,1);assert.equal(x[0][0],'a')});

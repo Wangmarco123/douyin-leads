@@ -1,5 +1,7 @@
 import argparse
 import csv
+import hashlib
+import datetime as dt
 import re
 import json
 import os
@@ -9,8 +11,8 @@ import time
 import uuid
 from pathlib import Path
 
-APP_VERSION = '2.2.4'
-WORKER_VERSION = '2.2.3'
+APP_VERSION = '2.3.0'
+WORKER_VERSION = '2.3.0'
 HEARTBEAT_TIMEOUT = 10
 base = Path(__file__).resolve().parent
 root = Path(os.environ['LOCALAPPDATA']) / 'DouyinAuthorizedAgent2'
@@ -18,10 +20,14 @@ root.mkdir(exist_ok=True)
 
 
 def read(k):
-    try:
-        return json.loads((root / k).read_text('utf8'))
-    except FileNotFoundError:
-        return {}
+    for attempt in range(12):
+        try:
+            return json.loads((root / k).read_text('utf8'))
+        except FileNotFoundError:
+            return {}
+        except PermissionError:
+            if attempt==11:raise
+            time.sleep(.04)
 
 
 def write(k, data):
@@ -51,6 +57,9 @@ def host():
         if msg.get('id') and msg['id'] == q.get('id'):
             if msg.get('status') == '连接中断，已停止':
                 msg = dict(read('state'), **msg)
+            for row in msg.get('rows',[]):
+                if len(row)>5 and row[5]:row[5]=hashlib.sha256(row[5].encode()).hexdigest()
+            msg['captured']=dt.date.today().isoformat()
             write('state', msg)
             if msg.get('done'):
                 write('finished', {'id': msg['id']})
@@ -115,6 +124,52 @@ def body_view(row):
     return [url,title,alias,'\n'.join(lines).strip()]
 
 
+def stamp(r):
+    if len(r)>4 and r[4]:return r[4]
+    for x in r[3].splitlines():
+        if re.match(r'^(刚刚|今天|昨天|前天|\d+\s*(秒|分钟|小时|天|周|个月|月|年)前|[\d./年月日-]+)(\s+\d+:\d+)?\s*[·•・]',x.strip()):
+            return re.split('[·•・]',x.strip())[0].strip()
+    return ''
+
+def age(t,day):
+    if t.startswith(('刚刚','今天','昨天','前天')):return {'昨天':1,'前天':2}.get(t[:2],0)
+    m=re.fullmatch(r'(\d+)\s*(秒|分钟|小时|天|周|个月|月|年)前',t)
+    if m:
+        n=int(m[1]);u=m[2]
+        if u in ('个月','月') and n==1:return 9998
+        return n*{'秒':1,'分钟':60,'小时':3600,'天':86400,'周':604800,'个月':2592000,'月':2592000,'年':31536000}[u]/86400
+    try:
+        a=list(map(int,re.findall(r'\d+',t.split()[0])))
+        if len(a)==2:
+            date=dt.date(day.year,*a)
+            if date>day:date=date.replace(year=day.year-1)
+        else:date=dt.date(*a)
+        return (day-date).days if date<=day else 9999
+    except (ValueError,TypeError,IndexError):return 9999
+
+def keys(r):
+    url,_,name,text=body_view(r[:4])
+    def digest(x):return hashlib.sha256(json.dumps(x,ensure_ascii=False).encode()).hexdigest()
+    return (digest([url,name,text]) if name and text else '',digest(['profile',r[5]]) if len(r)>5 and r[5] else '')
+
+def remember(rows):
+    history=read('seen')
+    for row in rows:
+        k,_=keys(row)
+        if k:history[k]=1
+    write('seen',history)
+
+def review(rows,day):
+    history=read('seen');customers=read('customers');local=set();result=[]
+    for i,r in enumerate(rows,1):
+        t=stamp(r);n=age(t,day);k,u=keys(r)
+        flag='历史客户' if u and u in customers else '历史同文' if k in history else '批内同文' if k in local else '新记录'
+        if k:local.add(k)
+        if n>=7:continue
+        period='近7天'
+        result.append((flag!='新记录',n,[i,*body_view(r[:4]),t,period,flag]))
+    return [x[2] for x in sorted(result,key=lambda x:x[:2])]
+
 def main():
     sys.stdout.reconfigure(encoding='utf8')
     if sys.argv[1:2] == ['host']:
@@ -130,7 +185,10 @@ def main():
     p.add_argument('--起始',type=int,default=1)
     p.add_argument('--条数',type=int)
     p.add_argument('--正文', action='store_true', help='派生正文视图，保留原始记录')
+    p.add_argument('--审阅',action='store_true')
+    p.add_argument('--登记客户',type=int,nargs='+')
     a = p.parse_args()
+    if (a.审阅 or a.登记客户) and (a.动作!='结果' or a.正文 or a.导出):p.error('审阅和登记仅用于结果')
     if a.正文 and (a.动作!='结果' or a.导出):
         p.error('--正文仅用于结果查看，导出请使用原始记录')
     if a.起始<1 or (a.条数 is not None and a.条数<1):p.error('起始和条数必须为正整数')
@@ -147,7 +205,8 @@ def main():
         if active:
             p.error('已有任务，请先停止')
         if not ready:
-            p.error('后台插件内核未就绪：需要 2.2.3 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
+            p.error('后台插件内核未就绪：需要 2.3.0 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
+        remember(s.get('rows',[]))
         write('job', dict(id=uuid.uuid4().hex, kw=keyword, num=a.数量))
         print('已提交')
         return
@@ -159,6 +218,20 @@ def main():
     if s.get('id') != q.get('id'):
         s = {}
     rows = s.pop('rows', [])
+    if a.登记客户:
+        if active or any(i<1 or i>len(rows) for i in a.登记客户):p.error('需已结束任务有效行号')
+        customers=read('customers')
+        for i in a.登记客户:
+            _,u=keys(rows[i-1])
+            if u:customers[u]=1
+        write('customers',customers)
+        print('已登记有公开身份标识的客户，无标识仅按同文去重');return
+    if a.审阅:
+        if not s.get('published') or not s.get('captured'):
+            rows=[]
+        else:
+            rows=review(rows,dt.date.fromisoformat(s['captured']))
+    else:rows=[r[:4] for r in rows]
     if a.动作 == '结果' and a.导出:
         with a.导出.open('x', newline='', encoding='utf-8-sig') as f:
             csv_writer = csv.writer(f)
@@ -169,7 +242,7 @@ def main():
         batch=rows[a.起始-1:][:a.条数]
         print(json.dumps([body_view(r) for r in batch] if a.正文 else batch, ensure_ascii=False))
     else:
-        print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 程序版本=APP_VERSION), ensure_ascii=False))
+        print(json.dumps(dict(在线=online, 引擎='AI智能体' if ready else '未确认', 版本=w.get('version', '') if ready else '', 条数=len(rows), 状态=s.get('status', '排队中' if active else '空闲'), 已读=s.get('read', 0), 完成=s.get('done', False), 截断=bool(s.get('truncated', False)), 缺标题=bool(s.get('missingTitle')), 阶段=s.get('phase',''), 已查视频=s.get('videos',0), 部分不可读=bool(s.get('partial')), 逐视频条数=s.get('perVideo',[]), 读取终点=s.get('coverage',[]),视频发布时间=s.get('published',[]),候选数=s.get('examined',0),发布时间未知=s.get('unknown',0),程序版本=APP_VERSION), ensure_ascii=False))
 
 
 if __name__ == '__main__':
