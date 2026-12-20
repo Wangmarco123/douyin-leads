@@ -23,3 +23,20 @@ assert.equal(result.rows[0][1],' 原评论 ');
 document.body.innerText='安全验证';
 assert.equal(inspect('search').block,true);
 console.log('PASS DOM');
+const listeners = {};
+const sandbox = {chrome:{
+  tabs:{onActivated:{addListener:f=>listeners.select=f}},
+  action:{onClicked:{addListener:()=>{}}},
+  alarms:{onAlarm:{addListener:()=>{}}},
+  storage:{local:{get:async()=>({enabled:false})}}
+},AbortController};
+vm.createContext(sandbox);
+vm.runInContext(source,sandbox);
+vm.runInContext('busy=true; tab=12; aborter=new AbortController()',sandbox);
+listeners.select({tabId:13});
+assert.equal(vm.runInContext('aborter.signal.aborted',sandbox),false);
+listeners.select({tabId:12});
+listeners.select({tabId:13});
+assert.equal(vm.runInContext('selected && aborter.signal.aborted',sandbox),true);
+assert.doesNotMatch(source,/\.click\(|tabs\.remove\(|active:\s*true,\s*url/);
+console.log('PASS selection guard');

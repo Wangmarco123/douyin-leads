@@ -1,7 +1,7 @@
 {
   "name": "抖音商机助手 · 后台版",
   "manifest_version": 3,
-  "version": "2.2.1",
+  "version": "2.2.2",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoOphzdWe8pUTatB7ftJeo0ufD0JtFr8yDF8M3gCZPXEpE18jHsTyRL/c8gqyLWTxAFzpE6gMzDcToSOKl+fq48ckU5Bo324Mfai3t+EIP4rKpjmnMCO5QGvmd2m3MbW/HJr5MfRGa38g7nBWA6zcu3U3hWIQyMOxPf8QajBo/+BrnTaS8P/H62k7Hw63D9I660U7JYlm3g5OmNm9v5Uq4Yuj+4nxh6+EmAXlw4NRzLzODdrEVC43Y28RDhZ2ksKnQJ5YmeH/0JsyvoBLmMjh9qAxVqjEmmEjVktim1i6awEQ/xdh2FrbADTK/nn9Avl2OsOMmg4x7pxKjrL6oQpbswIDAQAB",
   "permissions": [

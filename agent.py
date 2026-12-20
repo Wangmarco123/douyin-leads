@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-APP_VERSION = '2.2.1'
+APP_VERSION = '2.2.2'
 HEARTBEAT_TIMEOUT = 10
 base = Path(__file__).resolve().parent
 root = Path(os.environ['LOCALAPPDATA']) / 'DouyinAuthorizedAgent2'
@@ -121,7 +121,7 @@ def main():
         if active:
             p.error('已有任务，请先停止')
         if not ready:
-            p.error('后台插件内核未就绪：需要 2.2.1 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
+            p.error('后台插件内核未就绪：需要 2.2.2 AI 智能体接管版，请核查扩展和本机通信是否已重新加载')
         write('job', dict(id=uuid.uuid4().hex, kw=keyword, num=a.数量))
         print('已提交')
         return

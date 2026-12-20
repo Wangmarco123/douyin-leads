@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.2.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.2.1';
+// 抖音商机助手后台版 2.2.2：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.2.2';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -10,6 +10,15 @@ const workerInfo = () => ({ engine: WORKER_ENGINE, version: WORKER_VERSION });
 let port, state, aborter, busy = false, timer, tab, expected;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const badge = text => chrome.action.setBadgeText({ text });
+
+// A selected tab may be in an unfocused window. Stop even on transient selection.
+let selected = false;
+chrome.tabs.onActivated.addListener(({tabId}) => {
+  if (busy && tabId === tab) {
+    selected = true;
+    aborter.abort();
+  }
+});
 
 function send() {
   port?.postMessage({ ...workerInfo(), ...(state || {}) });
@@ -89,8 +98,6 @@ function inspect(mode) {
   const title = find('[data-e2e="video-desc"],[data-e2e="video-title"],h1')[0]?.innerText.trim();
   const items = find('[data-e2e="comment-item"],[data-e2e="comment-list-item"]');
   const button = find('[data-e2e="video-comment-icon"],[data-e2e="video-comment-count"],button[aria-label="评论"],[role="button"][aria-label="评论"]')[0];
-  const clicked = !items.length && mode === 'open' && !!button;
-  if (clicked) button.click();
   const rows = [];
   for (const el of items) {
     const name = find('a[href*="/user/"],[data-e2e="comment-user-name"]',el)[0]?.innerText.trim() || '';
@@ -99,14 +106,15 @@ function inspect(mode) {
     const text = content?.innerText || (parts.length===1 ? parts[0].innerText : '');
     if (text.trim()) rows.push([name,text]);
   }
-  return { title, rows, clicked, items:items.length, button:!!button,
+  return { title, rows, items:items.length, button:!!button,
     empty: !items.length && /暂无评论|还没有评论|快来抢首评/.test(document.body.innerText) };
 }
 
 async function guard() {
   aborter.signal.throwIfAborted();
   const t = await chrome.tabs.get(tab);
-  if (t.active) throw Error('任务标签已切到前台，已停止');
+  if (t.active) { selected = true; aborter.abort(); }
+  aborter.signal.throwIfAborted();
   if (expected !== 'about:blank') {
     const target = new URL(expected);
     const raw = t.pendingUrl || t.url;
@@ -125,16 +133,16 @@ async function page(url, search) {
   state.phase = phase;
   expected = url;
   await chrome.tabs.update(tab, { url });
-  let opened = false, detail = '页面尚未就绪', stable = 0, last = -1;
+  let detail = '页面尚未就绪', stable = 0, last = -1;
   for (let i = 0; i < 50; i++) {
     await sleep(550);
     const t = await guard();
     if (!t || t.pendingUrl || !t.url || t.url==='about:blank') continue;
     if (t.status !== 'complete' && i<8) continue;
-    const [{ result: r }] = await chrome.scripting.executeScript({ target: { tabId: tab }, func: inspect, args: [search ? 'search' : opened ? 'read' : 'open'] });
+    const [{ result: r }] = await chrome.scripting.executeScript({ target: { tabId: tab }, func: inspect, args: [search ? 'search' : 'read'] });
     if (r.waiting) continue;
     if (r.block) throw Error('需要登录或验证，已停止');
-    opened ||= !!r.clicked;
+    aborter.signal.throwIfAborted();
     const count = search ? r.links.length : r.rows.length;
     detail = search ? '可见链接 '+r.anchors+'，卡片 '+r.cards+'，视频链接 '+count :
       '评论入口 '+Number(r.button)+'，评论项 '+r.items+'，可读 '+count;
@@ -150,6 +158,7 @@ async function page(url, search) {
 }
 
 async function run(q) {
+  selected = false;
   busy = true;
   aborter = new AbortController();
   state = { ...workerInfo(), id: q.id, rows: [], read: 0, status: '搜索中', done: false };
@@ -160,7 +169,13 @@ async function run(q) {
     badge('跑');
     send();
     expected = 'about:blank';
-    tab = (await chrome.tabs.create({ active: false, url: expected })).id;
+    const [anchor] = await chrome.tabs.query({active:true,currentWindow:true,windowType:'normal'});
+    if (!anchor || anchor.incognito) throw Error('无可用普通窗口，已停止');
+    aborter.signal.throwIfAborted();
+    const created = await chrome.tabs.create({windowId:anchor.windowId, active:false, url:expected});
+    tab = created.id;
+    if (created.active) { selected = true; aborter.abort(); }
+    await guard();
     await chrome.tabs.update(tab, { muted: true });
     const links = new Map(await page('https://www.douyin.com/search/' + encodeURIComponent(q.kw) + '?type=video', true));
     outer: for (const [url, fallback] of [...links].slice(0, q.num)) {
@@ -183,14 +198,14 @@ async function run(q) {
         if (state.read % 100 === 0) send();
       }
     }
+    await guard();
     state.truncated = truncated;
     state.status = '完成 ' + n + ' 个视频 · ' + state.read + ' 条已读评论' + (truncated ? ' · 达到回传上限，仅返回已收集部分' : '') + ' · 待 AI 智能体判定';
   } catch (e) {
-    state.status = aborter.signal.aborted ? '已停止' :
-      (state.phase || '初始化')+' · '+(/^(搜索页超时|视频页超时|需要登录|页面跳转|任务标签|标签不可用|后台标签)/.test(e.message) ? e.message : '后台标签或脚本执行异常，已停止');
+    state.status = selected ? (state.phase || '初始化')+' · 任务标签被选中，已停止并保留标签' : aborter.signal.aborted ? '已停止' :
+      (state.phase || '初始化')+' · '+(/^(无可用普通窗口|搜索页超时|视频页超时|需要登录|页面跳转|任务标签|标签不可用|后台标签)/.test(e.message) ? e.message : '后台标签或脚本执行异常，已停止');
   } finally {
-    const t = tab && await chrome.tabs.get(tab).catch(() => null);
-    if (t && !t.active && !t.pendingUrl && (t.url===expected || (!aborter.signal.aborted && await guard().catch(()=>null)))) await chrome.tabs.remove(tab).catch(() => {});
+    // Never close a tab: selection can race a check followed by tabs.remove.
     tab = null;
     state.done = true;
     busy = false;
