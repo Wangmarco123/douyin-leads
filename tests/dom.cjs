@@ -101,3 +101,17 @@ console.log('PASS topic and scroll recheck');
   assert.deepEqual([report.skipped,report.unknown,report.outside,report.excluded],[1,1,1,1]);
   console.log('PASS search reasons');
 })();
+
+const oldQuery=document.querySelectorAll;
+const tile=(id,innerText)=>node({id:'waterfall_item_'+id,innerText});
+document.querySelectorAll=s=>s.startsWith('#waterFallScrollContainer')?
+  [tile('91','00:32\n测试\n昨天'),tile('abc','00:20\n测试\n昨天'),tile('92','图文\n昨天'),tile('12','00:12\n重复\n今天')]:oldQuery(s);
+const waterfall=inspect('search');
+assert.equal(waterfall.tiles,4);
+assert.equal(waterfall.links.length,4);
+assert.equal(waterfall.links[3][0],location.origin+'/video/91');
+assert.equal(waterfall.links[3][2],'昨天');
+const alt=node({innerText:'甲\n原文\n昨天',querySelectorAll:s=>s.startsWith('a[href')?[author]:s.includes('comment-content')?[node({innerText:'原文'})]:[]});
+document.querySelectorAll=s=>s.startsWith('li[class')?[alt]:[];
+assert.equal(inspect('read').rows[0][1],'原文');
+console.log('PASS waterfall and alternate comments');

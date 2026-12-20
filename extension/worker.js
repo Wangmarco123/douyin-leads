@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.5.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.5.1';
+// 抖音商机助手后台版 2.5.2：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.5.2';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -116,6 +116,17 @@ function inspect(mode,recheck=false) {
   if (mode === 'search' || mode==='more') {
     const links = [], cards=[];
     const anchors = find('a[href]');
+    const tiles=find('#waterFallScrollContainer [id^="waterfall_item_"],#search-content-area [id^="waterfall_item_"]');
+    const known=new Set();
+    function append(a,card,id) {
+      const label=find('time,[data-e2e*="publish-time"],[data-e2e="video-time"]',card)[0]?.innerText;
+      const stamp=[label,...(card.innerText||'').split(/\n|[·•・]/).reverse()].filter(Boolean)
+        .map(x=>x.trim().replace(/^发布(?:于|时间)?[：:\s]*/, ''))
+        .find(x=>/^(刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(\s+\d{1,2}:\d{2})?$/.test(x))||'';
+      cards.push(a);
+      known.add(id);
+      links.push([location.origin+'/video/'+id,find('[data-e2e="video-desc"],[data-e2e="video-title"]',card)[0]?.innerText?.trim() || a.innerText.trim() || a.title || a.querySelector('img')?.alt || '',stamp]);
+    }
     for (const a of anchors) {
       const u = new URL(a.href, location.href);
       if (u.origin !== location.origin) continue;
@@ -129,18 +140,27 @@ function inspect(mode,recheck=false) {
         card=parent;
         if(card.matches('li,[data-e2e*="search-card"]'))break;
       }
-      const label=find('time,[data-e2e*="publish-time"],[data-e2e="video-time"]',card)[0]?.innerText;
-      const stamp=[label,...(card.innerText||'').split(/\n|[·•・]/).reverse()].filter(Boolean)
-        .map(x=>x.trim().replace(/^发布(?:于|时间)?[：:\s]*/, ''))
-        .find(x=>/^(刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(\s+\d{1,2}:\d{2})?$/.test(x))||'';
-      cards.push(a);
-      links.push([location.origin+'/video/'+id,find('[data-e2e="video-desc"],[data-e2e="video-title"]',card)[0]?.innerText?.trim() || a.innerText.trim() || a.title || a.querySelector('img')?.alt || '',stamp]);
+      append(a,card,id);
     }
+    for(const tile of tiles){
+      const id=tile.id.match(/^waterfall_item_(\d{1,25})$/)?.[1];
+      if(!id || known.has(id))continue;
+      if(find('a[href*="/note/"],a[href*="live.douyin.com"],a[href*="/video/"],a[href*="modal_id="]',tile).length)continue;
+      const duration=/(?:^|\s)(?:\d{1,2}:)?\d{1,3}:[0-5]\d(?:\s|$)/;
+      if(!find('video,[data-e2e="video-duration"]',tile).length && !duration.test(tile.innerText))continue;
+      append(tile,tile,id);
+    }
+    cards.push(...find('#search-content-area ul[data-e2e="scroll-list"] > li,#waterFallScrollContainer > div'));
     const progress=mode==='more'?advance(cards,true):'初始页';
-    return {progress, extent, links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
+    return {progress, extent, tiles:tiles.length, links, anchors: anchors.length, cards: find('[data-e2e*="search-card"],[data-e2e="search-result"] li').length };
   }
   const title = (find('[data-e2e="video-desc"],[data-e2e="video-title"]')[0] || find('h1')[0])?.innerText.trim();
   const items = find('[data-e2e="comment-item"],[data-e2e="comment-list-item"]');
+  if(!items.length){
+    for(const item of find('li[class*="comment-"],[data-e2e$="-comment-item"]')){
+      if(find('a[href*="/user/"]',item).length===1 && find('[data-e2e="comment-content"],.comment-text',item).length===1)items.push(item);
+    }
+  }
   const button = find('[data-e2e="video-comment-icon"],[data-e2e="video-comment-count"],button[aria-label="评论"],[role="button"][aria-label="评论"]')[0];
   const rows = [];
   // Use rendered lines only. Preserve the body even when dynamic CSS changes.
@@ -300,6 +320,7 @@ async function recent(first,limit,skip=[],days=7,keyword=""){
     if(r.block)throw Error('需要登录或验证，已停止');
     moved=['滚动中','回滚复查'].includes(r.progress)||r.extent>height;
     height=r.extent;
+    state.tileCount=Math.max(state.tileCount||0,r.tiles||0);
     state.searchExtent=height;
     state.searchEnd=moved?'轮次上限':r.progress;
     batch=r.links||[];
@@ -378,11 +399,12 @@ async function run(q) {
       const source=suffix?'视频':'综合';
       state.status='搜索中 · '+source;
       send();
+      state.tileCount=0;
       const cards=await page(base+suffix,true);
       const batch=await recent(cards,q.num+2-links.length,skip,state.videoDays,q.kw);
       links.push(...batch);
       skip.push(...batch.map(([url])=>url.split('/').pop()));
-      state.sources.push({source,total:state.examined,skipped:state.skipped,unknown:state.unknown,
+      state.sources.push({source,tiles:state.tileCount,total:state.examined,skipped:state.skipped,unknown:state.unknown,
         outside:state.outside,offTopic:state.excluded,matched:batch.length,end:state.searchEnd});
       send();
     }
