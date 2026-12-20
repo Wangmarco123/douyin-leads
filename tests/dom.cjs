@@ -69,3 +69,11 @@ assert(week('8天前',now,9));
 assert(week('11个月前',now,365));
 assert(!week('1年前',now,365));
 assert(!week('30天前',now,30));
+
+items.splice(0,items.length,...['正文','...'].map(body=>node({
+  innerText:'甲\n'+body+'\n昨天 · 示例\n回复',
+  querySelectorAll:s=>s.startsWith('a[href')?[author]:s.includes('comment-content')?[node({innerText:'...'})]:[]
+})));
+assert.deepEqual(Array.from(inspect('read').rows,r=>r[1]),['正文','...']);
+assert(vm.runInContext("placeholder('…')&&!placeholder('...有需求')",sandbox));
+console.log('PASS placeholders');

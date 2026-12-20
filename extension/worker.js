@@ -1,7 +1,7 @@
 'use strict';
 
-// 抖音商机助手后台版 2.4.0：只做后台读取，判定交给 DSH/Codex AI 智能体。
-const WORKER_VERSION = '2.4.0';
+// 抖音商机助手后台版 2.4.1：只做后台读取，判定交给 DSH/Codex AI 智能体。
+const WORKER_VERSION = '2.4.1';
 const WORKER_ENGINE = 'ai-agent';
 const MAX_ROWS = 3000;
 const MAX_BYTES = 2800000;
@@ -158,10 +158,12 @@ function inspect(mode) {
     const content = find('[data-e2e="comment-content"],[data-e2e="comment-text"],[data-e2e="comment-item-content"],.comment-content,.comment-item-content,.comment-text',el)[0];
     const parts = find('.distinguish',el).filter(e=>!e.closest('a,button'));
     let text = content?.innerText || '';
-    if (!text.trim()) {
+    if (!text.trim() || /^[.·…\s]+$/.test(text)) {
       const [who,body] = extractLines(el,name);
       name=who;
-      text=parts.length===1 && parts[0].innerText.trim() ? parts[0].innerText : body;
+      const part=parts.length===1 ? parts[0].innerText : '';
+      if (part.trim() && !/^[.·…\s]+$/.test(part)) text=part;
+      else if (body.trim()) text=body;
     }
     const time = (el.innerText||'').split(/\r?\n/).map(x=>x.trim()).find(x=>/^(?:刚刚|今天|昨天|前天|\d+\s*(?:秒|分钟|小时|天|周|个月|月|年)前|(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(?:\s+\d{1,2}:\d{2})?(?:\s*[·•・].*)?$/.test(x)) || '';
     if (text.trim()) rows.push([name,text,time.split(/[·•・]/)[0].trim(),user?.pathname?.match(/^\/user\/([\w-]+)/)?.[1]||'']);
@@ -169,6 +171,10 @@ function inspect(mode) {
   const progress=mode==='deep' && items.length?advance(items,false):'无可读项';
   return { title, rows, progress, items:items.length, button:!!button,
     empty: !items.length && /暂无评论|还没有评论|快来抢首评/.test(document.body.innerText) };
+}
+
+function placeholder(value) {
+  return /^[.·…\s]+$/.test(value);
 }
 
 async function guard() {
@@ -310,6 +316,11 @@ async function run(q) {
     expected = 'about:blank';
     const [anchor] = await chrome.tabs.query({active:true,currentWindow:true,windowType:'normal'});
     if (!anchor || anchor.incognito) throw Error('无可用普通窗口，已停止');
+    if(q.afterSelection){
+      const active=await chrome.tabs.query({active:true,windowType:'normal'});
+      if(active.some(t=>[t.url,t.pendingUrl].some(u=>u?.startsWith('https://www.douyin.com/'))))
+        throw Error('任务标签保护：仍有抖音标签被选中，未新建标签');
+    }
     aborter.signal.throwIfAborted();
     const created = await chrome.tabs.create({windowId:anchor.windowId, active:false, url:expected});
     tab = created.id;
@@ -322,6 +333,11 @@ async function run(q) {
       state.status = '正在读取第 ' + (++n) + ' 个视频';
       send();
       const v = await deepen(await page(url, false)), title = v.title || fallback;
+      const unresolved=v.rows.filter(row=>placeholder(row[1])).length;
+      if(unresolved){
+        state.partial=true;
+        state.placeholders=(state.placeholders||0)+unresolved;
+      }
       if (!title && v.rows.length) state.missingTitle = true;
       state.videos = n;
       state.perVideo ??= [];
@@ -349,6 +365,14 @@ async function run(q) {
     state.truncated = truncated;
     state.status = '完成 ' + n + ' 个视频 · ' + state.read + ' 条已读评论' + (truncated ? ' · 达到回传上限，仅返回已收集部分' : '') + ' · 待 AI 智能体判定';
   } catch (e) {
+    if(selected){
+      state.selection='已检测到选中';
+      try{
+        const current=await chrome.tabs.get(tab);
+        const win=await chrome.windows.get(current.windowId);
+        state.selection=[current.active?'仍选中':'已切走',win.focused?'窗口聚焦':'窗口未聚焦',win.state].join(' / ');
+      }catch{state.selection='无法复核窗口状态';}
+    }
     state.status = selected ? (state.phase || '初始化')+' · 任务标签被选中，已停止并保留标签' : aborter.signal.aborted ? '已停止' :
       (state.phase || '初始化')+' · '+(/^(无可用普通窗口|搜索页超时|视频页超时|需要登录|页面跳转|任务标签|标签不可用|后台标签)/.test(e.message) ? e.message : '后台标签或脚本执行异常，已停止');
   } finally {
